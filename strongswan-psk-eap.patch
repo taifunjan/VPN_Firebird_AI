@@ -1,0 +1,79 @@
+diff --git a/src/frontends/android/app/src/main/jni/libandroidbridge/backend/android_creds.c b/src/frontends/android/app/src/main/jni/libandroidbridge/backend/android_creds.c
+index 24b6127..4cadb08 100644
+--- a/src/frontends/android/app/src/main/jni/libandroidbridge/backend/android_creds.c
++++ b/src/frontends/android/app/src/main/jni/libandroidbridge/backend/android_creds.c
+@@ -248,6 +248,17 @@ METHOD(android_creds_t, add_username_password, void,
+ 	this->creds->add_shared(this->creds, shared_key, id, NULL);
+ }
+ 
++METHOD(android_creds_t, add_psk, void,
++	private_android_creds_t *this, char *psk)
++{
++	shared_key_t *key;
++
++	key = shared_key_create(SHARED_IKE,
++							chunk_clone(chunk_create(psk, strlen(psk))));
++	/* no owners: matches any identity */
++	this->creds->add_shared(this->creds, key, NULL);
++}
++
+ METHOD(credential_set_t, create_shared_enumerator, enumerator_t*,
+ 	private_android_creds_t *this, shared_key_type_t type,
+ 	identification_t *me, identification_t *other)
+@@ -364,6 +375,7 @@ android_creds_t *android_creds_create(char *crldir)
+ 				.cache_cert = _cache_cert,
+ 			},
+ 			.add_username_password = _add_username_password,
++			.add_psk = _add_psk,
+ 			.load_user_certificate = _load_user_certificate,
+ 			.clear = _clear,
+ 			.destroy = _destroy,
+diff --git a/src/frontends/android/app/src/main/jni/libandroidbridge/backend/android_creds.h b/src/frontends/android/app/src/main/jni/libandroidbridge/backend/android_creds.h
+index 0279f35..e8d4108 100644
+--- a/src/frontends/android/app/src/main/jni/libandroidbridge/backend/android_creds.h
++++ b/src/frontends/android/app/src/main/jni/libandroidbridge/backend/android_creds.h
+@@ -47,6 +47,11 @@ struct android_creds_t {
+ 	void (*add_username_password)(android_creds_t *this, char *username,
+ 								  char *password);
+ 
++	/**
++	 * Add the IKE pre-shared key
++	 */
++	void (*add_psk)(android_creds_t *this, char *psk);
++
+ 	/**
+ 	 * Load the user certificate and private key
+ 	 *
+diff --git a/src/frontends/android/app/src/main/jni/libandroidbridge/backend/android_service.c b/src/frontends/android/app/src/main/jni/libandroidbridge/backend/android_service.c
+index 67ffa16..4673c90 100644
+--- a/src/frontends/android/app/src/main/jni/libandroidbridge/backend/android_service.c
++++ b/src/frontends/android/app/src/main/jni/libandroidbridge/backend/android_service.c
+@@ -684,6 +684,16 @@ static void add_auth_cfg_pw(private_android_service_t *this,
+ 	}
+ 	auth->add(auth, AUTH_RULE_IDENTITY, id);
+ 
++	/* password field may contain "PSK:::EAP-password" */
++	char *sep = password ? strstr(password, ":::") : NULL;
++	if (sep)
++	{
++		char *psk = strndup(password, sep - password);
++
++		this->creds->add_psk(this->creds, psk);
++		free(psk);
++		password = sep + 3;
++	}
+ 	this->creds->add_username_password(this->creds, username, password);
+ 	peer_cfg->add_auth_cfg(peer_cfg, auth, TRUE);
+ }
+@@ -855,7 +865,10 @@ static job_requeue_t initiate(private_android_service_t *this)
+ 		auth->add(auth, AUTH_RULE_IDENTITY_LOOSE, TRUE);
+ 	}
+ 	auth->add(auth, AUTH_RULE_IDENTITY, gateway);
+-	auth->add(auth, AUTH_RULE_AUTH_CLASS, AUTH_CLASS_PUBKEY);
++	char *pw = this->settings->get_str(this->settings, "connection.password",
++									   NULL);
++	auth->add(auth, AUTH_RULE_AUTH_CLASS,
++			  pw && strstr(pw, ":::") ? AUTH_CLASS_PSK : AUTH_CLASS_PUBKEY);
+ 	if (this->settings->get_bool(this->settings, "connection.strict_revocation", FALSE))
+ 	{
+ 		auth->add(auth, AUTH_RULE_CRL_VALIDATION, VALIDATION_GOOD);
